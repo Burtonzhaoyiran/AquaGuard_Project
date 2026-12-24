@@ -1,0 +1,96 @@
+import streamlit as st
+st.title("Dispenser Details")
+
+import streamlit as st
+import sqlite3
+from datetime import date
+
+conn = sqlite3.connect("aquaguard.db")
+cursor = conn.cursor()
+cursor.execute("SELECT id, location FROM dispensers")
+dispensers = cursor.fetchall()
+conn.close()
+
+if not dispensers:
+    st.warning("No dispensers found.")
+    st.stop()
+
+selected_id = st.selectbox(
+    "Select a dispenser",
+    [row[0] for row in dispensers]
+)
+
+
+st.subheader("Record Cleaning")
+
+with st.form("cleaning_form"):
+
+    cleaned_on = st.date_input(
+        "Cleaning date",
+        value=date.today(),
+        max_value=date.today()
+    )
+
+    submitted = st.form_submit_button(
+        "Save Cleaning Record"
+    )
+
+if submitted:
+
+    conn = sqlite3.connect("aquaguard.db")
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        SELECT id FROM cleaning_records
+        WHERE dispenser_id = ? AND cleaned_on = ?
+        """,
+        (selected_id, cleaned_on.isoformat())
+    )
+
+    existing = cursor.fetchone()
+
+    if existing:
+        st.warning("Cleaning record already exists!")
+
+    else:
+        cursor.execute(
+            """
+            INSERT INTO cleaning_records
+            (dispenser_id, cleaned_on)
+            VALUES (?, ?)
+            """,
+            (selected_id, cleaned_on.isoformat())
+        )
+
+        conn.commit()
+
+    conn.close()
+
+    if not existing:
+        st.rerun()
+
+st.divider()
+st.subheader("Cleaning History")
+
+conn = sqlite3.connect("aquaguard.db")
+cursor = conn.cursor()
+
+cursor.execute(
+    """
+    SELECT cleaned_on
+    FROM cleaning_records
+    WHERE dispenser_id = ?
+    ORDER BY cleaned_on DESC, id DESC
+    """,
+    (selected_id,)
+)
+
+history = cursor.fetchall()
+conn.close()
+
+if history:
+    for record in history:
+        st.write(record[0])
+else:
+    st.info("No cleaning records yet.")
