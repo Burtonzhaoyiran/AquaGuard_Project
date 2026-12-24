@@ -1,0 +1,138 @@
+
+import streamlit as st
+import sqlite3
+import hashlib
+from datetime import date
+from pathlib import Path
+from inspection import inspect_dispenser
+
+st.title("AI Visual Inspection")
+
+# Connect to the same database as app.py
+DB_PATH = Path(__file__).resolve().parent.parent / "aquaguard.db"
+
+if not DB_PATH.exists():
+    st.error("Database not found. Please check aquaguard.db.")
+    st.stop()
+
+conn = sqlite3.connect(DB_PATH)
+cursor = conn.cursor()
+
+cursor.execute("SELECT id FROM dispensers ORDER BY id")
+dispensers = cursor.fetchall()
+
+conn.close()
+
+if not dispensers:
+    st.warning("No dispensers found.")
+    st.stop()
+
+# Select dispenser
+selected_dispenser = st.selectbox(
+    "Select a water dispenser for inspection",
+    [row[0] for row in dispensers],
+    key="inspection_dispenser"
+)
+
+# Upload photo
+photo = st.file_uploader(
+    "Upload a water dispenser photo",
+    type=["png", "jpg", "jpeg"]
+)
+
+# Identify the uploaded photo
+if photo is not None:
+    current_photo_id = hashlib.sha256(
+        photo.getvalue()
+    ).hexdigest()
+else:
+    current_photo_id = None
+
+# Clear old results if photo or dispenser changes
+current_input = (selected_dispenser, current_photo_id)
+
+if st.session_state.get("last_inspection_input") != current_input:
+    st.session_state.pop("inspection_result", None)
+    st.session_state["last_inspection_input"] = current_input
+
+# Show success message after saving
+if st.session_state.pop("inspection_saved", False):
+    st.success("Inspection saved successfully!")
+
+if photo is not None:
+
+    st.image(
+        photo,
+        caption="Uploaded water dispenser"
+    )
+
+    # Analyze photo
+    if st.button("Analyze Photo"):
+
+        with st.spinner("AI is analyzing the photo..."):
+
+            try:
+                result = inspect_dispenser(
+                    photo.getvalue(),
+                    photo.type
+                )
+
+                status = str(result["status"]).strip().capitalize()
+                reason = str(result["reason"])
+
+                if status not in ["Green", "Yellow", "Red", "Pending"]:
+                    raise ValueError("Invalid AI status")
+
+                st.session_state["inspection_result"] = {
+                    "status": status,
+                    "reason": reason
+                }
+
+            except Exception as e:
+                st.session_state.pop("inspection_result", None)
+                st.error(f"AI analysis failed: {e}")
+
+    # Display AI result
+    if "inspection_result" in st.session_state:
+
+        result = st.session_state["inspection_result"]
+
+        st.subheader("AI Inspection Result")
+
+        st.write("Status:", result["status"])
+        st.write("Reason:", result["reason"])
+
+        # Confirm and save result
+        if st.button("Confirm & Save"):
+
+            try:
+                conn = sqlite3.connect(DB_PATH)
+                conn.execute("PRAGMA foreign_keys = ON")
+
+                cursor = conn.cursor()
+
+                cursor.execute(
+                    """
+                    INSERT INTO inspection_records
+                    (dispenser_id, inspected_on, status, reason)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        selected_dispenser,
+                        date.today().isoformat(),
+                        result["status"],
+                        result["reason"]
+                    )
+                )
+
+                conn.commit()
+                conn.close()
+
+                st.session_state.pop("inspection_result", None)
+                st.session_state["inspection_saved"] = True
+                st.rerun()
+
+            except sqlite3.Error as e:
+                st.error(f"Database error: {e}")
+                if "conn" in locals():
+                    conn.close()
