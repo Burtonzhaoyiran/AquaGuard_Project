@@ -19,3 +19,13 @@ def evaluate_cleaning(last_cleaned, today=None):
         return "Yellow", days
     else:
         return "Red", days
+
+def evaluate_overall(cleaning_status, inspection_status):
+    if cleaning_status =='Red' or inspection_status=="Red":
+        return 'Red'
+    elif cleaning_status =='Pending' or inspection_status=='Pending':
+        return 'Pending'
+    elif cleaning_status=='Yellow' or inspection_status=='Yellow':
+        return 'Yellow'
+    else:
+        return 'Green'
