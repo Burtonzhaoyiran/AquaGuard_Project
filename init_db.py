@@ -21,6 +21,17 @@ CREATE TABLE IF NOT EXISTS cleaning_records (
 )
 """)
 
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS inspection_records(
+    id INTEGER PRIMARY KEY,
+    dispenser_id TEXT NOT NULL,
+    inspected_on TEXT NOT NULL,
+    status TEXT NOT NULL,
+    reason TEXT,
+    FOREIGN KEY (dispenser_id) REFERENCES dispensers(id)
+)
+""")
+
 
 conn.commit()
 conn.close()
