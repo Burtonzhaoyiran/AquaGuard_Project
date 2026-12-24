@@ -2,6 +2,8 @@ import streamlit as st
 import sqlite3
 from evaluation import evaluate_cleaning
 from datetime import date
+from inspection import inspect_dispenser
+import hashlib
 
 st.title("AquaGuard AI")
 st.write("find water dispensers and view their maintenance status")
@@ -105,3 +107,76 @@ if history:
         st.write(record[0])
 else:
     st.info("No cleaning records yet.")
+
+st.divider()
+st.subheader("AI Visual Inspection")
+
+selected_dispenser=st.selectbox(
+    'Select a water dispenser for inspection',
+    [row[0] for row in dispensers],
+    key='inspection_dispenser'
+)
+photo=st.file_uploader(
+    'Upload a water dispenser photo',
+    type=['png', 'jpg', 'jpeg']
+)
+
+if photo is not None:
+    current_photo_id=hashlib.sha256(photo.getvalue()).hexdigest()
+else:
+    current_photo_id=None
+
+if (st.session_state.get("previous_photo_id")!=current_photo_id or st.session_state.get("inspection_dispenser_id")!=selected_dispenser):
+    st.session_state.pop("inspection_result", None)
+    st.session_state["previous_photo_id"]=current_photo_id
+
+if photo is not None:
+    st.image(photo, caption='Uploaded water dispenser')
+    st.success("Photo uploaded successfully!")
+
+    if st.button("Analyze Photo"):
+        with st.spinner("AI is analyzing the photo..."):
+            try:
+                result=inspect_dispenser(
+                    photo.getvalue(),
+                    photo.type
+                )
+                st.session_state['inspection_result']=result
+                st.session_state['inspection_dispenser_id']=selected_dispenser
+
+            except Exception as e:
+                st.error(f'AI analysis failed: {e}')
+
+    if "inspection_result" in st.session_state:
+        result= st.session_state["inspection_result"]
+
+        st.subheader('AI Inspection Result')
+        st.write("Status:", result['status'])
+        st.write("Reason:", result['reason'])
+
+        if st.button("Confirm & Save"):
+            if st.session_state["inspection_dispenser_id"]!=selected_dispenser:
+                st.error("Please analyze the selected dispenser again.")
+            else:
+                conn=sqlite3.connect('aquaguard.db')
+                cursor=conn.cursor()
+
+                cursor.execute(
+                    """
+                    INSERT INTO inspection_records
+                    (dispenser_id, inspected_on, status, reason)
+                    VALUES (?,?,?,?)
+                    """,
+                    (
+                        selected_dispenser,
+                        date.today().isoformat(),
+                        result['status'],
+                        result['reason']
+                    )
+                )
+
+                conn.commit()
+                conn.close()
+
+                st.session_state.pop("inspection_result", None)
+                st.success("Inspection saved successfully!")
