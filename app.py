@@ -1,9 +1,10 @@
 import streamlit as st
 import sqlite3
-from evaluation import evaluate_cleaning
+from evaluation import evaluate_cleaning, evaluate_overall
 from datetime import date
 from inspection import inspect_dispenser
 import hashlib
+import time
 
 st.title("AquaGuard AI")
 st.write("find water dispensers and view their maintenance status")
@@ -15,19 +16,34 @@ cursor.execute("""
 SELECT
     d.id,
     d.location,
-    MAX(c.cleaned_on)
+    
+    (SELECT MAX(c.cleaned_on)
+     FROM cleaning_records c
+     WHERE c.dispenser_id=d.id),
+     
+    (SELECT i.status
+     FROM inspection_records i
+     WHERE i.dispenser_id=d.id
+     ORDER BY i.inspected_on DESC, i.id DESC
+     LIMIT 1)
+
 FROM dispensers d
-LEFT JOIN cleaning_records c
-    ON d.id = c.dispenser_id
-GROUP BY d.id, d.location
 ORDER BY d.id
 """)
 dispensers = cursor.fetchall()
 conn.close()
 
 st.subheader("All Water Dispensers")
-for dispenser_id, location, last_cleaned in dispensers:
-    status, days = evaluate_cleaning(last_cleaned)
+for dispenser_id, location, last_cleaned, inspection_status in dispensers:
+    cleaning_status, days = evaluate_cleaning(last_cleaned)
+
+    if inspection_status is None:
+        overall_status= cleaning_status
+    else:
+        overall_status=evaluate_overall(
+            cleaning_status,
+            inspection_status
+        )
 
     with st.container(border=True):
         parts = location.split(",", 1)
@@ -42,11 +58,11 @@ for dispenser_id, location, last_cleaned in dispensers:
         else:
             st.write(f"Last cleaned: {days} days ago")
 
-        if status == "Green":
+        if overall_status == "Green":
             st.success("Green")
-        elif status == "Yellow":
+        elif overall_status == "Yellow":
             st.warning("Yellow")
-        elif status == "Red":
+        elif overall_status == "Red":
             st.error("Red")
         else:
             st.info("Pending")
@@ -180,3 +196,5 @@ if photo is not None:
 
                 st.session_state.pop("inspection_result", None)
                 st.success("Inspection saved successfully!")
+                time.sleep(2)
+                st.rerun()
