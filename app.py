@@ -1,200 +1,223 @@
-import streamlit as st
+
 import sqlite3
+from pathlib import Path
+
+import streamlit as st
 from evaluation import evaluate_cleaning, evaluate_overall
-from datetime import date
-from inspection import inspect_dispenser
-import hashlib
-import time
+
+st.set_page_config(
+    page_title="AquaGuard AI",
+    page_icon="💧",
+    layout="wide"
+)
+
+DB_PATH = Path(__file__).resolve().parent / "aquaguard.db"
 
 st.title("AquaGuard AI")
-st.write("find water dispensers and view their maintenance status")
+st.write("Find water dispensers and view their maintenance status")
 
-conn = sqlite3.connect("aquaguard.db")
-cursor = conn.cursor()
+# Connect to database
+if not DB_PATH.exists():
+    st.error("aquaguard.db was not found in the project folder.")
+    st.stop()
 
-cursor.execute("""
-SELECT
-    d.id,
-    d.location,
-    
-    (SELECT MAX(c.cleaned_on)
-     FROM cleaning_records c
-     WHERE c.dispenser_id=d.id),
-     
-    (SELECT i.status
-     FROM inspection_records i
-     WHERE i.dispenser_id=d.id
-     ORDER BY i.inspected_on DESC, i.id DESC
-     LIMIT 1)
+conn = sqlite3.connect(DB_PATH)
 
-FROM dispensers d
-ORDER BY d.id
-""")
-dispensers = cursor.fetchall()
-conn.close()
+try:
+    rows = conn.execute("""
+        SELECT
+            d.id,
+            d.location,
+            (
+                SELECT MAX(c.cleaned_on)
+                FROM cleaning_records c
+                WHERE c.dispenser_id = d.id
+            ) AS last_cleaned,
+            (
+                SELECT i.status
+                FROM inspection_records i
+                WHERE i.dispenser_id = d.id
+                ORDER BY i.inspected_on DESC, i.id DESC
+                LIMIT 1
+            ) AS inspection_status
+        FROM dispensers d
+        ORDER BY d.id
+    """).fetchall()
 
-st.subheader("All Water Dispensers")
-for dispenser_id, location, last_cleaned, inspection_status in dispensers:
+except sqlite3.Error as error:
+    st.error(f"Could not read the database: {error}")
+    st.stop()
+
+finally:
+    conn.close()
+
+
+# Calculate overall status
+dispensers = []
+
+for dispenser_id, location, last_cleaned, inspection_status in rows:
+
     cleaning_status, days = evaluate_cleaning(last_cleaned)
 
     if inspection_status is None:
-        overall_status= cleaning_status
-    else:
-        overall_status=evaluate_overall(
-            cleaning_status,
-            inspection_status
-        )
+        inspection_status = "Pending"
+
+    overall_status = evaluate_overall(
+        cleaning_status,
+        inspection_status
+    )
+
+    dispensers.append({
+        "id": dispenser_id,
+        "location": location,
+        "last_cleaned": last_cleaned,
+        "days": days,
+        "cleaning_status": cleaning_status,
+        "inspection_status": inspection_status,
+        "overall_status": overall_status
+    })
+
+
+# Sort by maintenance priority
+priority = {
+    "Red": 0,
+    "Yellow": 1,
+    "Pending": 2,
+    "Green": 3
+}
+
+dispensers.sort(
+    key=lambda d: (
+        priority.get(d["overall_status"], 2),
+        d["id"]
+    )
+)
+
+
+# Dashboard statistics
+total = len(dispensers)
+
+red = sum(
+    d["overall_status"] == "Red"
+    for d in dispensers
+)
+
+yellow = sum(
+    d["overall_status"] == "Yellow"
+    for d in dispensers
+)
+
+pending = sum(
+    d["overall_status"] == "Pending"
+    for d in dispensers
+)
+
+c1, c2, c3, c4 = st.columns(4)
+
+c1.metric("Total Dispensers", total)
+c2.metric("Red", red)
+c3.metric("Yellow", yellow)
+c4.metric("Pending", pending)
+
+st.divider()
+
+
+# Search
+search = st.text_input(
+    "Search water dispensers",
+    placeholder="Search by location or dispenser ID"
+)
+
+
+# Filter
+status_filter = st.radio(
+    "Filter by maintenance status",
+    ["All", "Green", "Yellow", "Red", "Pending"],
+    horizontal=True
+)
+
+
+# Apply search and filter
+search_text = search.strip().lower()
+
+filtered = [
+    d for d in dispensers
+    if (
+        search_text in d["id"].lower()
+        or search_text in d["location"].lower()
+    )
+    and (
+        status_filter == "All"
+        or d["overall_status"] == status_filter
+    )
+]
+
+
+# Display dispensers
+st.subheader("All Water Dispensers")
+st.caption(f"{len(filtered)} result(s)")
+
+colors = {
+    "Green": "green",
+    "Yellow": "orange",
+    "Red": "red",
+    "Pending": "gray"
+}
+
+for d in filtered:
+
+    parts = d["location"].split(",", 1)
+
+    name = parts[0]
+    detail = parts[1].strip() if len(parts) > 1 else ""
 
     with st.container(border=True):
-        parts = location.split(",", 1)
-        name = parts[0]
-        detail = parts[1].strip() if len(parts) > 1 else ""
 
-        st.markdown(f"### {name} — {dispenser_id}")
-        st.write(detail)
+        left, right = st.columns([5, 1])
 
-        if days is None:
-            st.write("Last cleaned: No record")
-        else:
-            st.write(f"Last cleaned: {days} days ago")
+        with left:
+            st.markdown(f"### {name} — {d['id']}")
 
-        if overall_status == "Green":
-            st.success("Green")
-        elif overall_status == "Yellow":
-            st.warning("Yellow")
-        elif overall_status == "Red":
-            st.error("Red")
-        else:
-            st.info("Pending")
+            if detail:
+                st.caption(detail)
 
-st.divider()
-st.subheader("Cleaning History")
-
-selected_id = st.selectbox(
-    "Select a dispenser",
-    [row[0] for row in dispensers]
-)
-
-
-st.subheader("Record Cleaning")
-with st.form("cleaning_form"):
-        cleaned_on = st.date_input(
-        "Cleaning date",
-        value=date.today(),
-        max_value=date.today()
-    )
-        submitted = st.form_submit_button(
-        "Save Cleaning Record"
-    )
-
-if submitted:
-    conn = sqlite3.connect("aquaguard.db")
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        INSERT INTO cleaning_records
-        (dispenser_id, cleaned_on)
-        VALUES (?, ?)
-        """,
-        (selected_id, cleaned_on.isoformat())
-    )
-
-    conn.commit()
-    conn.close()
-    st.rerun()
-
-conn = sqlite3.connect("aquaguard.db")
-cursor = conn.cursor()
-
-cursor.execute(
-    """
-    SELECT cleaned_on
-    FROM cleaning_records
-    WHERE dispenser_id = ?
-    ORDER BY cleaned_on DESC, id DESC
-    """,
-    (selected_id,)
-)
-history = cursor.fetchall()
-conn.close()
-
-if history:
-    for record in history:
-        st.write(record[0])
-else:
-    st.info("No cleaning records yet.")
-
-st.divider()
-st.subheader("AI Visual Inspection")
-
-selected_dispenser=st.selectbox(
-    'Select a water dispenser for inspection',
-    [row[0] for row in dispensers],
-    key='inspection_dispenser'
-)
-photo=st.file_uploader(
-    'Upload a water dispenser photo',
-    type=['png', 'jpg', 'jpeg']
-)
-
-if photo is not None:
-    current_photo_id=hashlib.sha256(photo.getvalue()).hexdigest()
-else:
-    current_photo_id=None
-
-if (st.session_state.get("previous_photo_id")!=current_photo_id or st.session_state.get("inspection_dispenser_id")!=selected_dispenser):
-    st.session_state.pop("inspection_result", None)
-    st.session_state["previous_photo_id"]=current_photo_id
-
-if photo is not None:
-    st.image(photo, caption='Uploaded water dispenser')
-    st.success("Photo uploaded successfully!")
-
-    if st.button("Analyze Photo"):
-        with st.spinner("AI is analyzing the photo..."):
-            try:
-                result=inspect_dispenser(
-                    photo.getvalue(),
-                    photo.type
-                )
-                st.session_state['inspection_result']=result
-                st.session_state['inspection_dispenser_id']=selected_dispenser
-
-            except Exception as e:
-                st.error(f'AI analysis failed: {e}')
-
-    if "inspection_result" in st.session_state:
-        result= st.session_state["inspection_result"]
-
-        st.subheader('AI Inspection Result')
-        st.write("Status:", result['status'])
-        st.write("Reason:", result['reason'])
-
-        if st.button("Confirm & Save"):
-            if st.session_state["inspection_dispenser_id"]!=selected_dispenser:
-                st.error("Please analyze the selected dispenser again.")
-            else:
-                conn=sqlite3.connect('aquaguard.db')
-                cursor=conn.cursor()
-
-                cursor.execute(
-                    """
-                    INSERT INTO inspection_records
-                    (dispenser_id, inspected_on, status, reason)
-                    VALUES (?,?,?,?)
-                    """,
-                    (
-                        selected_dispenser,
-                        date.today().isoformat(),
-                        result['status'],
-                        result['reason']
+        with right:
+            if hasattr(st, "badge"):
+                st.badge(
+                    d["overall_status"],
+                    color=colors.get(
+                        d["overall_status"], "gray"
                     )
                 )
+            else:
+                st.write("Overall:", d["overall_status"])
 
-                conn.commit()
-                conn.close()
+        # Last cleaning date
+        if d["days"] is None:
+            st.write("Last cleaned: No record")
+        else:
+            st.write(
+                f"Last cleaned: {d['days']} day(s) ago"
+            )
 
-                st.session_state.pop("inspection_result", None)
-                st.success("Inspection saved successfully!")
-                time.sleep(2)
-                st.rerun()
+        # Show the two criteria
+        st.caption(
+            f"Cleaning: {d['cleaning_status']} | "
+            f"AI Inspection: {d['inspection_status']} | "
+            f"Overall: {d['overall_status']}"
+        )
+
+        # Open details page
+        if st.button(
+            "View Details",
+            key=f"details_{d['id']}"
+        ):
+            st.session_state["selected_dispenser_id"] = d["id"]
+
+            st.switch_page(
+                "pages/1_Dispenser_Details.py"
+            )
+
+
+if not filtered:
+    st.info("No matching dispensers found.")
